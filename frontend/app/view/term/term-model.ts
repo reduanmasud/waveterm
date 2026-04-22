@@ -42,7 +42,7 @@ import * as React from "react";
 import { getBlockingCommand } from "./shellblocking";
 import { computeTheme, DefaultTermTheme, isLikelyOnSameHost, trimTerminalSelection } from "./termutil";
 import { TermWrap, WebGLSupported } from "./termwrap";
-import { WaveAgentLoop, type AgentState } from "./wave-agent";
+import { WaveAgentLoop } from "./wave-agent";
 import { buildClaudeMd, type RemoteContextParams } from "./wave-remote-context";
 import type { WaveRemoteStatus } from "./wave-remote-handlers";
 
@@ -497,24 +497,27 @@ export class TermViewModel implements ViewModel {
         const waveRemoteStatus: WaveRemoteStatus = get(this.termRef.current.waveRemoteActiveAtom);
         if (waveRemoteStatus !== "active") return null;
 
-        const agentState: AgentState = this.agentLoop ? get(this.agentLoop.stateAtom) : "idle";
-        const isRunning = agentState === "sending" || agentState === "waiting-ai" || agentState === "running-cmd";
-
-        if (isRunning) {
+        const isLaunching = get(this.isLaunchingClaudeAtom);
+        if (isLaunching) {
             return {
                 elemtype: "iconbutton",
-                icon: "stop",
-                className: "text-warning",
-                title: `AI Agent running (iteration — click to stop)`,
-                click: () => this.agentLoop?.stop(),
+                icon: "spinner",
+                className: "text-secondary",
+                title: "Launching Claude Code agent…",
+                noAction: true,
             };
         }
+
+        const blockData = get(this.blockAtom);
+        const connName: string = blockData?.meta?.connection ?? "";
+        if (!connName) return null;
+
         return {
             elemtype: "iconbutton",
             icon: "robot",
             className: "text-secondary",
-            title: "Start AI Agent — type task in AI panel then click",
-            click: () => this.startAgent(),
+            title: `Run Claude Code agent on ${connName} — type task in AI panel first`,
+            click: () => this.startClaudeAgent(),
         };
     }
 
@@ -546,85 +549,68 @@ export class TermViewModel implements ViewModel {
         };
     }
 
-    startAgent(): void {
-        if (!this.termRef.current) return;
-        if (!this.agentLoop) {
-            this.agentLoop = new WaveAgentLoop(this.blockId, this.termRef.current);
-        }
-        // Read task from inputAtom — inputRef.getValue() doesn't exist on AIPanelInputRef
+    startClaudeAgent(): void {
         const aiModel = WaveAIModel.getInstance();
         const inputVal = globalStore.get(aiModel.inputAtom)?.trim() ?? "";
-        const task = inputVal || "Inspect this server: check uptime, disk usage, and running services.";
-        if (inputVal) {
-            globalStore.set(aiModel.inputAtom, "");
+        if (!inputVal) {
+            // No task typed — open the AI panel so the user can type one
+            WorkspaceLayoutModel.getInstance().setAIPanelVisible(true);
+            return;
         }
-        // If wave-remote is active, pass the remote cwd for context injection
-        let remoteCwd: string | null = null;
-        if (this.termRef.current?.waveRemoteActiveAtom) {
-            const waveRemoteStatus = globalStore.get(this.termRef.current.waveRemoteActiveAtom);
-            if (waveRemoteStatus === "active") {
-                const blockData = globalStore.get(this.blockAtom);
-                remoteCwd = blockData?.meta?.["cmd:cwd"] ?? null;
-            }
-        }
-        WorkspaceLayoutModel.getInstance().setAIPanelVisible(true);
-        this.agentLoop.start(task, remoteCwd);
+        globalStore.set(aiModel.inputAtom, "");
+        fireAndForget(() => this.launchClaudeCodeAgent(inputVal));
+    }
+
+    private async _prepareClaudeContext(): Promise<{ contextDir: string; claudeMdPath: string; connName: string } | null> {
+        const blockData = globalStore.get(this.blockAtom);
+        const connName: string = blockData?.meta?.connection ?? "";
+        if (!connName) return null;
+
+        const atIdx = connName.lastIndexOf("@");
+        if (atIdx === -1) return null;
+        const user = connName.slice(0, atIdx);
+        const host = connName.slice(atIdx + 1);
+        const safeConnName = connName.replace(/[^A-Za-z0-9._@:\-]/g, "_");
+
+        let uname = "Linux";
+        let shell = "bash";
+        try {
+            const rtInfo = await RpcApi.GetRTInfoCommand(TabRpcClient, {
+                oref: WOS.makeORef("block", this.blockId),
+            });
+            uname = rtInfo?.["shell:uname"] ?? "Linux";
+            shell = rtInfo?.["shell:type"] ?? "bash";
+        } catch (_) {}
+
+        const fullConfig = globalStore.get(atoms.fullConfigAtom);
+        const wshEnabled: boolean = fullConfig?.connections?.[connName]?.["conn:wshenabled"] ?? false;
+
+        const content = buildClaudeMd({ user, host, uname, shell, wshEnabled } as RemoteContextParams);
+
+        const configDir: string = getApi().getConfigDir();
+        const contextDir = `${configDir}/remote-contexts/${safeConnName}`;
+        const claudeMdPath = `${contextDir}/CLAUDE.md`;
+
+        await RpcApi.FileMkdirCommand(TabRpcClient, { info: { path: contextDir } }).catch((e: any) => {
+            const msg: string = e?.message ?? String(e);
+            if (!msg.includes("exist") && !msg.includes("EEXIST")) throw e;
+        });
+        await RpcApi.FileWriteCommand(TabRpcClient, {
+            info: { path: claudeMdPath },
+            data64: stringToBase64(content),
+        });
+
+        return { contextDir, claudeMdPath, connName };
     }
 
     async launchClaudeCode(): Promise<void> {
         if (globalStore.get(this.isLaunchingClaudeAtom)) return;
         globalStore.set(this.isLaunchingClaudeAtom, true);
         try {
-            const blockData = globalStore.get(this.blockAtom);
-            const connName: string = blockData?.meta?.connection ?? "";
-            if (!connName) return;
+            const ctx = await this._prepareClaudeContext();
+            if (!ctx) return;
+            const { contextDir, claudeMdPath, connName } = ctx;
 
-            // Parse "user@host" — split on last @ to handle edge-case usernames
-            const atIdx = connName.lastIndexOf("@");
-            if (atIdx === -1) return;
-            const user = connName.slice(0, atIdx);
-            const host = connName.slice(atIdx + 1);
-
-            // Sanitise connName for use in filesystem path — allow only safe characters
-            const safeConnName = connName.replace(/[^A-Za-z0-9._@:\-]/g, "_");
-
-            // Fetch RTInfo for uname and shell type
-            let uname = "Linux";
-            let shell = "bash";
-            try {
-                const rtInfo = await RpcApi.GetRTInfoCommand(TabRpcClient, {
-                    oref: WOS.makeORef("block", this.blockId),
-                });
-                uname = rtInfo?.["shell:uname"] ?? "Linux";
-                shell = rtInfo?.["shell:type"] ?? "bash";
-            } catch (_) {
-                // proceed with defaults if RTInfo fetch fails
-            }
-
-            // Check wsh enabled from connections config
-            const fullConfig = globalStore.get(atoms.fullConfigAtom);
-            const wshEnabled: boolean = fullConfig?.connections?.[connName]?.["conn:wshenabled"] ?? false;
-
-            const params: RemoteContextParams = { user, host, uname, shell, wshEnabled };
-            const content = buildClaudeMd(params);
-
-            // Write CLAUDE.md to <configDir>/remote-contexts/<user@host>/CLAUDE.md
-            const configDir: string = getApi().getConfigDir();
-            const contextDir = `${configDir}/remote-contexts/${safeConnName}`;
-            const claudeMdPath = `${contextDir}/CLAUDE.md`;
-
-            await RpcApi.FileMkdirCommand(TabRpcClient, { info: { path: contextDir } }).catch((e: any) => {
-                const msg: string = e?.message ?? String(e);
-                if (!msg.includes("exist") && !msg.includes("EEXIST")) {
-                    throw e;
-                }
-            });
-            await RpcApi.FileWriteCommand(TabRpcClient, {
-                info: { path: claudeMdPath },
-                data64: stringToBase64(content),
-            });
-
-            // Open a new local (non-SSH) terminal block, then type claude once shell is ready
             const tabId = globalStore.get(atoms.staticTabId);
             const oref = await RpcApi.CreateBlockCommand(TabRpcClient, {
                 tabid: tabId,
@@ -638,7 +624,6 @@ export class TermViewModel implements ViewModel {
                 },
                 focused: true,
             });
-            // Wait for shell to fully start, then send the claude command
             const [, newBlockId] = WOS.splitORef(oref);
             setTimeout(() => {
                 fireAndForget(() =>
@@ -650,6 +635,46 @@ export class TermViewModel implements ViewModel {
             }, 800);
         } catch (e) {
             console.error("[wave-remote] launchClaudeCode error", e);
+        } finally {
+            globalStore.set(this.isLaunchingClaudeAtom, false);
+        }
+    }
+
+    async launchClaudeCodeAgent(task: string): Promise<void> {
+        if (globalStore.get(this.isLaunchingClaudeAtom)) return;
+        globalStore.set(this.isLaunchingClaudeAtom, true);
+        try {
+            const ctx = await this._prepareClaudeContext();
+            if (!ctx) return;
+            const { contextDir, claudeMdPath, connName } = ctx;
+
+            const tabId = globalStore.get(atoms.staticTabId);
+            const oref = await RpcApi.CreateBlockCommand(TabRpcClient, {
+                tabid: tabId,
+                blockdef: {
+                    meta: {
+                        view: "term",
+                        controller: "shell",
+                        "cmd:cwd": contextDir,
+                        "display:name": `Agent — ${connName}`,
+                    },
+                },
+                focused: true,
+            });
+            const [, newBlockId] = WOS.splitORef(oref);
+            // Pass the task as an argument to claude so it starts working immediately.
+            // JSON.stringify produces a properly double-quoted, escaped string for the shell.
+            const quotedTask = JSON.stringify(task);
+            setTimeout(() => {
+                fireAndForget(() =>
+                    RpcApi.ControllerInputCommand(TabRpcClient, {
+                        blockid: newBlockId,
+                        inputdata64: stringToBase64(`claude --append-system-prompt-file "${claudeMdPath}" --disallowedTools "Read,Write,Edit" ${quotedTask}\n`),
+                    })
+                );
+            }, 800);
+        } catch (e) {
+            console.error("[wave-remote] launchClaudeCodeAgent error", e);
         } finally {
             globalStore.set(this.isLaunchingClaudeAtom, false);
         }
