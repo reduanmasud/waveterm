@@ -31,7 +31,6 @@ func (m *ClaudeCodeMessage) GetMessageId() string       { return m.MessageId }
 func (m *ClaudeCodeMessage) GetRole() string            { return m.Role }
 func (m *ClaudeCodeMessage) GetUsage() *uctypes.AIUsage { return m.Usage }
 
-// claudeCodeResult matches the JSON object emitted by `claude -p --output-format json`.
 type claudeCodeResult struct {
 	Type      string `json:"type"`
 	Subtype   string `json:"subtype"`
@@ -40,7 +39,6 @@ type claudeCodeResult struct {
 	SessionId string `json:"session_id"`
 }
 
-// extractSessionId returns the session_id from the most recent assistant message, or "".
 func extractSessionId(msgs []uctypes.GenAIMessage) string {
 	for i := len(msgs) - 1; i >= 0; i-- {
 		if msg, ok := msgs[i].(*ClaudeCodeMessage); ok && msg.Role == "assistant" {
@@ -50,7 +48,6 @@ func extractSessionId(msgs []uctypes.GenAIMessage) string {
 	return ""
 }
 
-// extractLatestUserMessage returns the Content of the most recent user message, or "".
 func extractLatestUserMessage(msgs []uctypes.GenAIMessage) string {
 	for i := len(msgs) - 1; i >= 0; i-- {
 		if msg, ok := msgs[i].(*ClaudeCodeMessage); ok && msg.Role == "user" {
@@ -60,7 +57,6 @@ func extractLatestUserMessage(msgs []uctypes.GenAIMessage) string {
 	return ""
 }
 
-// RunClaudeCodeChatStep executes one chat turn via the claude CLI.
 func RunClaudeCodeChatStep(
 	ctx context.Context,
 	sseHandler *sse.SSEHandlerCh,
@@ -117,13 +113,13 @@ func RunClaudeCodeChatStep(
 
 	messageId := uuid.New().String()
 	textId := uuid.New().String()
-	sseHandler.AiMsgStart(messageId)
-	sseHandler.AiMsgStartStep()
-	sseHandler.AiMsgTextStart(textId)
-	sseHandler.AiMsgTextDelta(textId, result.Result)
-	sseHandler.AiMsgTextEnd(textId)
-	sseHandler.AiMsgFinishStep()
-	sseHandler.AiMsgFinish("end_turn", nil)
+	_ = sseHandler.AiMsgStart(messageId)
+	_ = sseHandler.AiMsgStartStep()
+	_ = sseHandler.AiMsgTextStart(textId)
+	_ = sseHandler.AiMsgTextDelta(textId, result.Result)
+	_ = sseHandler.AiMsgTextEnd(textId)
+	_ = sseHandler.AiMsgFinishStep()
+	_ = sseHandler.AiMsgFinish("end_turn", nil)
 
 	retMsg := &ClaudeCodeMessage{
 		MessageId: messageId,
@@ -136,7 +132,6 @@ func RunClaudeCodeChatStep(
 	return stopReason, []uctypes.GenAIMessage{retMsg}, nil, nil
 }
 
-// ConvertAIMessageToNativeChatMessage converts a user-submitted AIMessage into a ClaudeCodeMessage.
 func ConvertAIMessageToNativeChatMessage(aiMsg uctypes.AIMessage) (*ClaudeCodeMessage, error) {
 	var parts []string
 	for _, part := range aiMsg.Parts {
@@ -151,7 +146,6 @@ func ConvertAIMessageToNativeChatMessage(aiMsg uctypes.AIMessage) (*ClaudeCodeMe
 	}, nil
 }
 
-// ConvertAIChatToUIChat converts the stored AIChat into a format the Wave UI can render.
 func ConvertAIChatToUIChat(aiChat uctypes.AIChat) (*uctypes.UIChat, error) {
 	uiChat := &uctypes.UIChat{
 		ChatId:   aiChat.ChatId,
@@ -176,22 +170,18 @@ func ConvertAIChatToUIChat(aiChat uctypes.AIChat) (*uctypes.UIChat, error) {
 	return uiChat, nil
 }
 
-// GetFunctionCallInputByToolCallId returns nil — claude-code has no exposed tool calls.
 func GetFunctionCallInputByToolCallId(_ uctypes.AIChat, _ string) *uctypes.AIFunctionCallInput {
 	return nil
 }
 
-// UpdateToolUseData is a no-op for claude-code.
 func UpdateToolUseData(_ string, _ string, _ uctypes.UIMessageDataToolUse) error {
 	return nil
 }
 
-// RemoveToolUseCall is a no-op for claude-code.
 func RemoveToolUseCall(_ string, _ string) error {
 	return nil
 }
 
-// ConvertToolResultsToNativeChatMessage returns empty — claude-code handles tools internally.
 func ConvertToolResultsToNativeChatMessage(_ []uctypes.AIToolResult) ([]uctypes.GenAIMessage, error) {
 	return nil, nil
 }
