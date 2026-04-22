@@ -551,16 +551,12 @@ export class TermViewModel implements ViewModel {
         if (!this.agentLoop) {
             this.agentLoop = new WaveAgentLoop(this.blockId, this.termRef.current);
         }
-        // Get the current AI panel input as the initial task, or use a default
+        // Read task from inputAtom — inputRef.getValue() doesn't exist on AIPanelInputRef
         const aiModel = WaveAIModel.getInstance();
-        const inputElem = aiModel.inputRef?.current;
-        let task = "Inspect this server: check uptime, disk usage, and running services.";
-        if (inputElem) {
-            const inputVal = (inputElem as any).getValue?.() ?? "";
-            if (inputVal.trim()) {
-                task = inputVal.trim();
-                (inputElem as any).clearValue?.();
-            }
+        const inputVal = globalStore.get(aiModel.inputAtom)?.trim() ?? "";
+        const task = inputVal || "Inspect this server: check uptime, disk usage, and running services.";
+        if (inputVal) {
+            globalStore.set(aiModel.inputAtom, "");
         }
         // If wave-remote is active, pass the remote cwd for context injection
         let remoteCwd: string | null = null;
@@ -571,7 +567,6 @@ export class TermViewModel implements ViewModel {
                 remoteCwd = blockData?.meta?.["cmd:cwd"] ?? null;
             }
         }
-        // Ensure AI panel is open
         WorkspaceLayoutModel.getInstance().setAIPanelVisible(true);
         this.agentLoop.start(task, remoteCwd);
     }

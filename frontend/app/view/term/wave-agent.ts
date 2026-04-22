@@ -19,6 +19,8 @@ const dlog = debug("wave:wave-agent");
 const MaxIterations = 30;
 const AnsiStripRegex = /\x1b\[[0-9;]*[a-zA-Z]|\x1b[@-Z\\-_]|[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/g;
 const MaxOutputLines = 200;
+const StartStreamTimeout = 15000;  // ms to wait for AI to begin streaming
+const FinishStreamTimeout = 120000; // ms total safety timeout for a single response
 
 export type AgentState = "idle" | "sending" | "waiting-ai" | "running-cmd" | "stopped";
 
@@ -47,9 +49,6 @@ Example for "read nginx config":
 
 Always reason before each command. Never skip discovery steps.`;
 
-const InitialContextPrompt = (task: string) =>
-    `New task on this server: ${task}\n\nStart by thinking about what you need to discover first, then run your first command.`;
-
 export class WaveAgentLoop {
     blockId: string;
     termWrap: TermWrap;
@@ -77,7 +76,6 @@ export class WaveAgentLoop {
         this.iteration = 0;
         this.setState("sending");
 
-        // Register command-done handler
         const unsub = registerCommandDoneHandler(this.blockId, (_, exitCode, startLine) => {
             this.pendingCommandResolve?.(exitCode, startLine);
             this.pendingCommandResolve = null;
@@ -100,26 +98,40 @@ export class WaveAgentLoop {
     }
 
     private async runLoop(initialTask: string, remoteCwd: string | null): Promise<void> {
+        const aiModel = WaveAIModel.getInstance();
         try {
-            // Send system prompt then initial task as separate messages for cleaner context
-            await this.sendToAI(SystemPrompt, false);
-            if (remoteCwd) {
-                await this.sendToAI(`Remote server current working directory: ${remoteCwd}`, false);
+            // Start a fresh chat session so the agent has clean context
+            await RpcApi.WaveAIAddContextCommand(TabRpcClient, { newchat: true }).catch(() => {});
+
+            // Wait for any in-progress streaming to clear after the chat reset
+            if (globalStore.get(aiModel.isAIStreaming)) {
+                await new Promise<void>((resolve) => {
+                    const unsub = globalStore.sub(aiModel.isAIStreaming, () => {
+                        if (!globalStore.get(aiModel.isAIStreaming)) { unsub(); resolve(); }
+                    });
+                    setTimeout(resolve, 1500);
+                });
             }
-            await this.sendToAI(InitialContextPrompt(initialTask), true);
+
+            // Build a single initial message: system prompt + optional remote cwd + task
+            let initialMsg = SystemPrompt + "\n\n";
+            if (remoteCwd) {
+                initialMsg += `Remote server current working directory: ${remoteCwd}\n\n`;
+            }
+            initialMsg += `New task on this server: ${initialTask}\n\nStart by thinking about what you need to discover first, then run your first command.`;
+
+            await RpcApi.WaveAIAddContextCommand(TabRpcClient, { text: initialMsg, submit: true });
 
             while (this.state !== "stopped" && this.iteration < MaxIterations) {
                 this.iteration++;
                 dlog(`[agent] iteration ${this.iteration}`);
 
-                // Wait for AI to finish streaming
                 this.setState("waiting-ai");
                 const aiText = await this.waitForAIResponse();
                 if (globalStore.get(this.stateAtom) === "stopped") return;
 
-                dlog(`[agent] AI response: ${aiText.slice(0, 200)}`);
+                dlog(`[agent] AI response (${aiText.length} chars): ${aiText.slice(0, 200)}`);
 
-                // Extract command from AI response
                 const cmd = this.extractCommand(aiText);
                 if (!cmd) {
                     dlog("[agent] no command found — task complete");
@@ -127,25 +139,25 @@ export class WaveAgentLoop {
                     return;
                 }
 
-                // Run the command in the terminal
                 this.setState("running-cmd");
                 dlog(`[agent] running: ${cmd}`);
                 const { exitCode, startLine } = await this.runCommand(cmd);
                 if (globalStore.get(this.stateAtom) === "stopped") return;
 
-                // Capture output from terminal buffer
                 const output = this.captureOutput(startLine);
                 dlog(`[agent] output (${output.length} chars)`);
 
-                // Send output back to AI with rich context
                 this.setState("sending");
-                const status = exitCode === 0 ? "success" : `failed (exit code ${exitCode})`;
-                const contextText = `Command ran: \`${cmd}\` — ${status}\n\nOutput:\n\`\`\`\n${output || "(no output)"}\n\`\`\`\n\nWhat did you learn from this? What should you explore next?`;
-                await this.sendToAI(contextText, true);
+                const exitStatus = exitCode === 0 ? "success" : `failed (exit code ${exitCode})`;
+                const contextText = `Command ran: \`${cmd}\` — ${exitStatus}\n\nOutput:\n\`\`\`\n${output || "(no output)"}\n\`\`\`\n\nWhat did you learn from this? What should you explore next?`;
+                await RpcApi.WaveAIAddContextCommand(TabRpcClient, { text: contextText, submit: true });
             }
 
             if (this.iteration >= MaxIterations) {
-                await this.sendToAI("(Agent safety limit reached — stopping loop.)", false);
+                await RpcApi.WaveAIAddContextCommand(TabRpcClient, {
+                    text: "(Agent safety limit reached — stopping loop.)",
+                    submit: false,
+                }).catch(() => {});
             }
             this.setState("idle");
         } catch (e) {
@@ -157,68 +169,85 @@ export class WaveAgentLoop {
         }
     }
 
-    private async sendToAI(text: string, submit: boolean): Promise<void> {
-        await RpcApi.WaveAIAddContextCommand(TabRpcClient, { text, submit }).catch((e) =>
-            console.error("[wave-agent] WaveAIAddContextCommand error", e)
-        );
-    }
-
-    private async waitForAIResponse(): Promise<string> {
+    // Uses isAIStreaming jotai atom (set by the AI panel's useEffect) instead of polling
+    // the plain useChatStatus property, which can be stale between React renders.
+    private waitForAIResponse(): Promise<string> {
         const aiModel = WaveAIModel.getInstance();
 
-        // Poll until streaming starts then finishes
-        await new Promise<void>((resolve) => {
-            const checkStart = () => {
-                if (globalStore.get(this.stateAtom) === "stopped") { resolve(); return; }
-                if (aiModel.useChatStatus === "streaming" || aiModel.useChatStatus === "submitted") {
-                    resolve();
-                } else {
-                    setTimeout(checkStart, 100);
+        return new Promise<string>((resolve) => {
+            let hasStarted = false;
+            let resolved = false;
+
+            const fetchAndResolve = async () => {
+                if (resolved) return;
+                resolved = true;
+                streamSub();
+                clearTimeout(startTimer);
+                clearTimeout(safetyTimer);
+
+                // Brief wait to let the final chunk land in the backend store
+                await new Promise<void>((r) => setTimeout(r, 200));
+
+                const chatId = globalStore.get(aiModel.chatId);
+                if (!chatId) { resolve(""); return; }
+                try {
+                    const messages = await aiModel.reloadChatFromBackend(chatId);
+                    const last = [...messages].reverse().find((m: any) => m.role === "assistant");
+                    if (!last) { resolve(""); return; }
+                    const text = ((last as any).parts ?? [])
+                        .filter((p: any) => p.type === "text")
+                        .map((p: any) => p.text ?? "")
+                        .join("\n");
+                    resolve(text);
+                } catch (e) {
+                    console.error("[wave-agent] failed to fetch AI messages", e);
+                    resolve("");
                 }
             };
-            setTimeout(checkStart, 200);
-        });
 
-        await new Promise<void>((resolve) => {
-            const checkDone = () => {
-                if (globalStore.get(this.stateAtom) === "stopped") { resolve(); return; }
-                if (aiModel.useChatStatus === "ready" || aiModel.useChatStatus === "error") {
-                    resolve();
-                } else {
-                    setTimeout(checkDone, 200);
+            const streamSub = globalStore.sub(aiModel.isAIStreaming, () => {
+                if (this.state === "stopped") { fetchAndResolve(); return; }
+                const streaming = globalStore.get(aiModel.isAIStreaming);
+                if (streaming) {
+                    hasStarted = true;
+                    clearTimeout(startTimer);
+                } else if (hasStarted) {
+                    fetchAndResolve();
                 }
-            };
-            setTimeout(checkDone, 200);
-        });
+            });
 
-        // Fetch latest messages and get last assistant message text
-        const chatId = globalStore.get(aiModel.chatId);
-        if (!chatId) return "";
-        try {
-            const messages = await aiModel.reloadChatFromBackend(chatId);
-            const last = [...messages].reverse().find((m) => m.role === "assistant");
-            if (!last) return "";
-            return last.parts
-                .filter((p: any) => p.type === "text")
-                .map((p: any) => p.text ?? "")
-                .join("\n");
-        } catch (e) {
-            console.error("[wave-agent] failed to fetch AI messages", e);
-            return "";
-        }
+            // Handle case where AI was already streaming when we subscribed
+            if (globalStore.get(aiModel.isAIStreaming)) {
+                hasStarted = true;
+            }
+
+            // If streaming hasn't started in StartStreamTimeout, give up on this iteration
+            const startTimer = setTimeout(() => {
+                if (!hasStarted && !resolved) {
+                    dlog("[agent] timeout waiting for AI to start streaming");
+                    fetchAndResolve();
+                }
+            }, StartStreamTimeout);
+
+            // Hard safety cap — resolve no matter what
+            const safetyTimer = setTimeout(() => {
+                if (!resolved) {
+                    dlog("[agent] safety timeout waiting for AI response");
+                    fetchAndResolve();
+                }
+            }, FinishStreamTimeout);
+        });
     }
 
     private extractCommand(text: string): string | null {
-        // Match ```bash ... ``` or ``` ... ```
-        const fenced = text.match(/```(?:bash|sh)?\n([\s\S]*?)```/);
+        // Match fenced code blocks with any common shell language tag, or no tag at all
+        const fenced = text.match(/```(?:bash|sh|shell|console|zsh|fish)?\n([\s\S]*?)```/);
         if (fenced) {
             const cmd = fenced[1].trim();
-            // Take only the first line if multi-line
             return cmd.split("\n")[0].trim() || null;
         }
-        // Fallback: line starting with $ or a plain single-word command
-        const lines = text.split("\n").map((l) => l.trim()).filter(Boolean);
-        for (const line of lines) {
+        // Fallback: line starting with $
+        for (const line of text.split("\n").map((l) => l.trim()).filter(Boolean)) {
             if (line.startsWith("$ ")) return line.slice(2).trim();
         }
         return null;
@@ -227,10 +256,9 @@ export class WaveAgentLoop {
     private runCommand(cmd: string): Promise<{ exitCode: number; startLine: number }> {
         return new Promise((resolve) => {
             this.pendingCommandResolve = (exitCode, startLine) => resolve({ exitCode, startLine });
-            const b64 = stringToBase64(cmd + "\n");
             RpcApi.ControllerInputCommand(TabRpcClient, {
                 blockid: this.blockId,
-                inputdata64: b64,
+                inputdata64: stringToBase64(cmd + "\n"),
             }).catch((e) => {
                 console.error("[wave-agent] ControllerInputCommand error", e);
                 this.pendingCommandResolve = null;
@@ -249,9 +277,6 @@ export class WaveAgentLoop {
             const line = buf.getLine(i);
             if (line) lines.push(line.translateToString(true));
         }
-        return lines
-            .join("\n")
-            .replace(AnsiStripRegex, "")
-            .trim();
+        return lines.join("\n").replace(AnsiStripRegex, "").trim();
     }
 }
