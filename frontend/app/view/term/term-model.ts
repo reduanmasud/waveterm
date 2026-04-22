@@ -43,6 +43,7 @@ import { getBlockingCommand } from "./shellblocking";
 import { computeTheme, DefaultTermTheme, isLikelyOnSameHost, trimTerminalSelection } from "./termutil";
 import { TermWrap, WebGLSupported } from "./termwrap";
 import { WaveAgentLoop, type AgentState } from "./wave-agent";
+import { buildClaudeMd, type RemoteContextParams } from "./wave-remote-context";
 import type { WaveRemoteStatus } from "./wave-remote-handlers";
 
 export class TermViewModel implements ViewModel {
@@ -73,6 +74,7 @@ export class TermViewModel implements ViewModel {
     noPadding: jotai.PrimitiveAtom<boolean>;
     endIconButtons: jotai.Atom<IconButtonDecl[]>;
     agentLoop: WaveAgentLoop | null = null;
+    isLaunchingClaudeAtom: jotai.PrimitiveAtom<boolean>;
     shellProcFullStatus: jotai.PrimitiveAtom<BlockControllerRuntimeStatus>;
     shellProcStatus: jotai.Atom<string>;
     shellProcStatusUnsubFn: () => void;
@@ -110,6 +112,7 @@ export class TermViewModel implements ViewModel {
             return blockData?.meta?.["term:mode"] ?? "term";
         });
         this.isRestarting = jotai.atom(false);
+        this.isLaunchingClaudeAtom = jotai.atom<boolean>(false);
         this.viewIcon = jotai.atom((get) => {
             const termMode = get(this.termMode);
             if (termMode == "vdom") {
@@ -530,6 +533,74 @@ export class TermViewModel implements ViewModel {
         // Ensure AI panel is open
         WorkspaceLayoutModel.getInstance().setAIPanelVisible(true);
         this.agentLoop.start(task);
+    }
+
+    async launchClaudeCode(): Promise<void> {
+        if (globalStore.get(this.isLaunchingClaudeAtom)) return;
+        globalStore.set(this.isLaunchingClaudeAtom, true);
+        try {
+            const blockData = globalStore.get(this.blockAtom);
+            const connName: string = blockData?.meta?.connection ?? "";
+            if (!connName) return;
+
+            // Parse "user@host" — split on last @ to handle edge-case usernames
+            const atIdx = connName.lastIndexOf("@");
+            if (atIdx === -1) return;
+            const user = connName.slice(0, atIdx);
+            const host = connName.slice(atIdx + 1);
+
+            // Fetch RTInfo for uname and shell type
+            let uname = "Linux";
+            let shell = "bash";
+            try {
+                const rtInfo = await RpcApi.GetRTInfoCommand(TabRpcClient, {
+                    oref: WOS.makeORef("block", this.blockId),
+                });
+                uname = rtInfo?.["shell:uname"] ?? "Linux";
+                shell = rtInfo?.["shell:type"] ?? "bash";
+            } catch (_) {
+                // proceed with defaults if RTInfo fetch fails
+            }
+
+            // Check wsh enabled from connections config
+            const fullConfig = globalStore.get(atoms.fullConfigAtom);
+            const wshEnabled: boolean = fullConfig?.connections?.[connName]?.["conn:wshenabled"] ?? false;
+
+            const params: RemoteContextParams = { user, host, uname, shell, wshEnabled };
+            const content = buildClaudeMd(params);
+
+            // Write CLAUDE.md to <configDir>/remote-contexts/<user@host>/CLAUDE.md
+            const configDir: string = getApi().getConfigDir();
+            const contextDir = `${configDir}/remote-contexts/${connName}`;
+            const claudeMdPath = `${contextDir}/CLAUDE.md`;
+
+            await RpcApi.FileMkdirCommand(TabRpcClient, { info: { path: contextDir } }).catch(() => {
+                // dir may already exist — ignore error
+            });
+            await RpcApi.FileWriteCommand(TabRpcClient, {
+                info: { path: claudeMdPath },
+                data64: stringToBase64(content),
+            });
+
+            // Open a new local (non-SSH) terminal block running claude in contextDir
+            const tabId = globalStore.get(atoms.staticTabId);
+            await RpcApi.CreateBlockCommand(TabRpcClient, {
+                tabid: tabId,
+                blockdef: {
+                    meta: {
+                        view: "term",
+                        cmd: "claude",
+                        "cmd:cwd": contextDir,
+                        "display:name": `Claude — ${connName}`,
+                    },
+                },
+                focused: true,
+            });
+        } catch (e) {
+            console.error("[wave-remote] launchClaudeCode error", e);
+        } finally {
+            globalStore.set(this.isLaunchingClaudeAtom, false);
+        }
     }
 
     getWebGlIconButton(get: jotai.Getter): IconButtonDecl | null {
