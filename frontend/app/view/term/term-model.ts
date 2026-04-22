@@ -649,7 +649,7 @@ export class TermViewModel implements ViewModel {
                 fireAndForget(() =>
                     RpcApi.ControllerInputCommand(TabRpcClient, {
                         blockid: newBlockId,
-                        inputdata64: stringToBase64(`claude --append-system-prompt-file "${claudeMdPath}"\n`),
+                        inputdata64: stringToBase64(`claude --append-system-prompt-file "${claudeMdPath}" --disallowedTools "Read,Write,Edit"\n`),
                     })
                 );
             }, 800);
