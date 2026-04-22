@@ -620,21 +620,30 @@ export class TermViewModel implements ViewModel {
                 data64: stringToBase64(content),
             });
 
-            // Open a new local (non-SSH) terminal block running claude in contextDir
+            // Open a new local (non-SSH) terminal block, then type claude once shell is ready
             const tabId = globalStore.get(atoms.staticTabId);
-            await RpcApi.CreateBlockCommand(TabRpcClient, {
+            const oref = await RpcApi.CreateBlockCommand(TabRpcClient, {
                 tabid: tabId,
                 blockdef: {
                     meta: {
                         view: "term",
                         controller: "shell",
-                        "cmd:initscript.bash": "exec claude",
                         "cmd:cwd": contextDir,
                         "display:name": `Claude — ${connName}`,
                     },
                 },
                 focused: true,
             });
+            // Wait for shell to fully start, then send the claude command
+            const [, newBlockId] = WOS.splitORef(oref);
+            setTimeout(() => {
+                fireAndForget(() =>
+                    RpcApi.ControllerInputCommand(TabRpcClient, {
+                        blockid: newBlockId,
+                        inputdata64: stringToBase64("claude\n"),
+                    })
+                );
+            }, 800);
         } catch (e) {
             console.error("[wave-remote] launchClaudeCode error", e);
         } finally {
