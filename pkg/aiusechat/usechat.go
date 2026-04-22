@@ -102,7 +102,7 @@ func getWaveAISettings(premium bool, builderMode bool, rtInfo waveobj.ObjRTInfo,
 	var baseUrl string
 	if config.Endpoint != "" {
 		baseUrl = config.Endpoint
-	} else {
+	} else if config.APIType != uctypes.APIType_ClaudeCode {
 		return nil, fmt.Errorf("no ai:endpoint configured for AI mode %s", aiMode)
 	}
 
