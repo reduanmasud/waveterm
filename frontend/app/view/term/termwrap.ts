@@ -36,6 +36,7 @@ import {
     isClaudeCodeCommand,
     type ShellIntegrationStatus,
 } from "./osc-handlers";
+import { handleWaveDcsCommand, type WaveRemoteStatus } from "./wave-remote-handlers";
 import {
     bufferLinesToText,
     createTempFileFromBlob,
@@ -102,6 +103,7 @@ export class TermWrap {
     shellIntegrationStatusAtom: jotai.PrimitiveAtom<ShellIntegrationStatus | null>;
     lastCommandAtom: jotai.PrimitiveAtom<string | null>;
     claudeCodeActiveAtom: jotai.PrimitiveAtom<boolean>;
+    waveRemoteActiveAtom: jotai.PrimitiveAtom<WaveRemoteStatus | null>;
     nodeModel: BlockNodeModel; // this can be null
     hoveredLinkUri: string | null = null;
     onLinkHover?: (uri: string | null, mouseX: number, mouseY: number) => void;
@@ -142,6 +144,7 @@ export class TermWrap {
         this.shellIntegrationStatusAtom = jotai.atom(null) as jotai.PrimitiveAtom<ShellIntegrationStatus | null>;
         this.lastCommandAtom = jotai.atom(null) as jotai.PrimitiveAtom<string | null>;
         this.claudeCodeActiveAtom = jotai.atom(false);
+        this.waveRemoteActiveAtom = jotai.atom(null) as jotai.PrimitiveAtom<WaveRemoteStatus | null>;
         this.webglEnabledAtom = jotai.atom(false) as jotai.PrimitiveAtom<boolean>;
         this.terminal = new Terminal(options);
         this.fitAddon = new FitAddon();
@@ -205,6 +208,17 @@ export class TermWrap {
                 return false;
             }
         });
+        // Register DCS handler for WaveTerm remote shell integration (\eP$w{...}\x9c)
+        this.toDispose.push(
+            this.terminal.parser.registerDcsHandler({ intermediates: "$", final: "w" }, (data: string) => {
+                try {
+                    return handleWaveDcsCommand(data, this.blockId, this.loaded, this);
+                } catch (e) {
+                    console.error("[termwrap] wave dcs handler error", this.blockId, e);
+                    return false;
+                }
+            })
+        );
         this.toDispose.push(
             this.terminal.parser.registerCsiHandler({ final: "J" }, (params) => {
                 if (params == null || params.length < 1) {

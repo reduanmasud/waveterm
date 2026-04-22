@@ -42,6 +42,8 @@ import * as React from "react";
 import { getBlockingCommand } from "./shellblocking";
 import { computeTheme, DefaultTermTheme, isLikelyOnSameHost, trimTerminalSelection } from "./termutil";
 import { TermWrap, WebGLSupported } from "./termwrap";
+import { WaveAgentLoop, type AgentState } from "./wave-agent";
+import type { WaveRemoteStatus } from "./wave-remote-handlers";
 
 export class TermViewModel implements ViewModel {
     viewType: string;
@@ -70,6 +72,7 @@ export class TermViewModel implements ViewModel {
     termBPMAtom: jotai.Atom<boolean>;
     noPadding: jotai.PrimitiveAtom<boolean>;
     endIconButtons: jotai.Atom<IconButtonDecl[]>;
+    agentLoop: WaveAgentLoop | null = null;
     shellProcFullStatus: jotai.PrimitiveAtom<BlockControllerRuntimeStatus>;
     shellProcStatus: jotai.Atom<string>;
     shellProcStatusUnsubFn: () => void;
@@ -285,6 +288,15 @@ export class TermViewModel implements ViewModel {
             const isCmd = get(this.isCmdController);
             const rtn: IconButtonDecl[] = [];
 
+            const waveRemoteButton = this.getWaveRemoteIconButton(get);
+            if (waveRemoteButton) {
+                rtn.push(waveRemoteButton);
+            }
+            const agentButton = this.getAgentIconButton(get);
+            if (agentButton) {
+                rtn.push(agentButton);
+            }
+
             const isAIPanelOpen = get(WorkspaceLayoutModel.getInstance().panelVisibleAtom);
             if (isAIPanelOpen) {
                 const shellIntegrationButton = this.getShellIntegrationIconButton(get);
@@ -447,6 +459,77 @@ export class TermViewModel implements ViewModel {
             };
         }
         return null;
+    }
+
+    getWaveRemoteIconButton(get: jotai.Getter): IconButtonDecl | null {
+        if (!this.termRef.current?.waveRemoteActiveAtom) {
+            return null;
+        }
+        const waveRemoteStatus: WaveRemoteStatus = get(this.termRef.current.waveRemoteActiveAtom);
+        if (waveRemoteStatus !== "active") {
+            return null;
+        }
+        const isAIPanelOpen = get(WorkspaceLayoutModel.getInstance().panelVisibleAtom);
+        return {
+            elemtype: "iconbutton",
+            icon: "tower-broadcast",
+            className: isAIPanelOpen ? "text-accent" : "text-secondary",
+            title: isAIPanelOpen
+                ? "Wave Remote Integration active — AI panel open."
+                : "Wave Remote Integration active — Click to open AI panel.",
+            click: () => {
+                const layoutModel = WorkspaceLayoutModel.getInstance();
+                const currentlyOpen = globalStore.get(layoutModel.panelVisibleAtom);
+                globalStore.set(layoutModel.panelVisibleAtom, !currentlyOpen);
+            },
+        };
+    }
+
+    getAgentIconButton(get: jotai.Getter): IconButtonDecl | null {
+        if (!this.termRef.current?.waveRemoteActiveAtom) return null;
+        const waveRemoteStatus: WaveRemoteStatus = get(this.termRef.current.waveRemoteActiveAtom);
+        if (waveRemoteStatus !== "active") return null;
+
+        const agentState: AgentState = this.agentLoop ? get(this.agentLoop.stateAtom) : "idle";
+        const isRunning = agentState === "sending" || agentState === "waiting-ai" || agentState === "running-cmd";
+
+        if (isRunning) {
+            return {
+                elemtype: "iconbutton",
+                icon: "stop",
+                className: "text-warning",
+                title: `AI Agent running (iteration — click to stop)`,
+                click: () => this.agentLoop?.stop(),
+            };
+        }
+        return {
+            elemtype: "iconbutton",
+            icon: "robot",
+            className: "text-secondary",
+            title: "Start AI Agent — type task in AI panel then click",
+            click: () => this.startAgent(),
+        };
+    }
+
+    startAgent(): void {
+        if (!this.termRef.current) return;
+        if (!this.agentLoop) {
+            this.agentLoop = new WaveAgentLoop(this.blockId, this.termRef.current);
+        }
+        // Get the current AI panel input as the initial task, or use a default
+        const aiModel = WaveAIModel.getInstance();
+        const inputElem = aiModel.inputRef?.current;
+        let task = "Inspect this server: check uptime, disk usage, and running services.";
+        if (inputElem) {
+            const inputVal = (inputElem as any).getValue?.() ?? "";
+            if (inputVal.trim()) {
+                task = inputVal.trim();
+                (inputElem as any).clearValue?.();
+            }
+        }
+        // Ensure AI panel is open
+        WorkspaceLayoutModel.getInstance().setAIPanelVisible(true);
+        this.agentLoop.start(task);
     }
 
     getWebGlIconButton(get: jotai.Getter): IconButtonDecl | null {

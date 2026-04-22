@@ -27,6 +27,26 @@ export type ShellIntegrationStatus = "ready" | "running-command";
 
 const ClaudeCodeRegex = /^claude\b/;
 
+// Agent loop event hooks — keyed by blockId
+export type CommandDoneHandler = (blockId: string, exitCode: number, startLine: number) => void;
+const commandDoneHandlers = new Map<string, CommandDoneHandler>();
+const commandStartLines = new Map<string, number>();
+
+export function registerCommandDoneHandler(blockId: string, handler: CommandDoneHandler): () => void {
+    commandDoneHandlers.set(blockId, handler);
+    return () => commandDoneHandlers.delete(blockId);
+}
+
+function emitCommandStart(blockId: string, startLine: number): void {
+    commandStartLines.set(blockId, startLine);
+}
+
+function emitCommandDone(blockId: string, exitCode: number): void {
+    const startLine = commandStartLines.get(blockId) ?? 0;
+    commandStartLines.delete(blockId);
+    commandDoneHandlers.get(blockId)?.(blockId, exitCode, startLine);
+}
+
 type Osc16162Command =
     | { command: "A"; data: Record<string, never> }
     | { command: "C"; data: { cmd64?: string } }
@@ -103,6 +123,7 @@ function handleShellIntegrationCommandStart(
 ): void {
     rtInfo["shell:state"] = "running-command";
     globalStore.set(termWrap.shellIntegrationStatusAtom, "running-command");
+    emitCommandStart(blockId, termWrap.terminal?.buffer?.active?.length ?? 0);
     const connName = globalStore.get(getBlockMetaKeyAtom(blockId, "connection")) ?? "";
     const isRemote = isSshConnName(connName);
     const isWsl = isWslConnName(connName);
@@ -349,8 +370,10 @@ export function handleOsc16162Command(data: string, blockId: string, loaded: boo
             globalStore.set(termWrap.claudeCodeActiveAtom, false);
             if (cmd.data.exitcode != null) {
                 rtInfo["shell:lastcmdexitcode"] = cmd.data.exitcode;
+                emitCommandDone(blockId, cmd.data.exitcode);
             } else {
                 rtInfo["shell:lastcmdexitcode"] = null;
+                emitCommandDone(blockId, 0);
             }
             break;
         case "I":
