@@ -627,6 +627,7 @@ export class TermViewModel implements ViewModel {
                 blockdef: {
                     meta: {
                         view: "term",
+                        controller: "shell",
                         cmd: "claude",
                         "cmd:cwd": contextDir,
                         "display:name": `Claude — ${connName}`,
