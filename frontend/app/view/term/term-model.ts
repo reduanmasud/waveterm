@@ -581,6 +581,9 @@ export class TermViewModel implements ViewModel {
             const user = connName.slice(0, atIdx);
             const host = connName.slice(atIdx + 1);
 
+            // Sanitise connName for use in filesystem path — allow only safe characters
+            const safeConnName = connName.replace(/[^A-Za-z0-9._@:\-]/g, "_");
+
             // Fetch RTInfo for uname and shell type
             let uname = "Linux";
             let shell = "bash";
@@ -603,11 +606,14 @@ export class TermViewModel implements ViewModel {
 
             // Write CLAUDE.md to <configDir>/remote-contexts/<user@host>/CLAUDE.md
             const configDir: string = getApi().getConfigDir();
-            const contextDir = `${configDir}/remote-contexts/${connName}`;
+            const contextDir = `${configDir}/remote-contexts/${safeConnName}`;
             const claudeMdPath = `${contextDir}/CLAUDE.md`;
 
-            await RpcApi.FileMkdirCommand(TabRpcClient, { info: { path: contextDir } }).catch(() => {
-                // dir may already exist — ignore error
+            await RpcApi.FileMkdirCommand(TabRpcClient, { info: { path: contextDir } }).catch((e: any) => {
+                const msg: string = e?.message ?? String(e);
+                if (!msg.includes("exist") && !msg.includes("EEXIST")) {
+                    throw e;
+                }
             });
             await RpcApi.FileWriteCommand(TabRpcClient, {
                 info: { path: claudeMdPath },
