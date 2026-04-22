@@ -628,7 +628,7 @@ export class TermViewModel implements ViewModel {
                     meta: {
                         view: "term",
                         controller: "shell",
-                        cmd: "claude",
+                        "cmd:initscript.bash": "exec claude",
                         "cmd:cwd": contextDir,
                         "display:name": `Claude — ${connName}`,
                     },
