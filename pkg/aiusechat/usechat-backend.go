@@ -8,6 +8,7 @@ import (
 	"fmt"
 
 	"github.com/wavetermdev/waveterm/pkg/aiusechat/anthropic"
+	"github.com/wavetermdev/waveterm/pkg/aiusechat/claudecode"
 	"github.com/wavetermdev/waveterm/pkg/aiusechat/gemini"
 	"github.com/wavetermdev/waveterm/pkg/aiusechat/openai"
 	"github.com/wavetermdev/waveterm/pkg/aiusechat/openaichat"
@@ -60,6 +61,7 @@ var _ UseChatBackend = (*openaiResponsesBackend)(nil)
 var _ UseChatBackend = (*openaiCompletionsBackend)(nil)
 var _ UseChatBackend = (*anthropicBackend)(nil)
 var _ UseChatBackend = (*geminiBackend)(nil)
+var _ UseChatBackend = (*claudecodeBackend)(nil)
 
 // GetBackendByAPIType returns the appropriate UseChatBackend implementation for the given API type
 func GetBackendByAPIType(apiType string) (UseChatBackend, error) {
@@ -72,6 +74,8 @@ func GetBackendByAPIType(apiType string) (UseChatBackend, error) {
 		return &anthropicBackend{}, nil
 	case uctypes.APIType_GoogleGemini:
 		return &geminiBackend{}, nil
+	case uctypes.APIType_ClaudeCode:
+		return &claudecodeBackend{}, nil
 	default:
 		return nil, fmt.Errorf("unsupported API type: %s", apiType)
 	}
@@ -262,4 +266,39 @@ func (b *geminiBackend) GetFunctionCallInputByToolCallId(aiChat uctypes.AIChat, 
 
 func (b *geminiBackend) ConvertAIChatToUIChat(aiChat uctypes.AIChat) (*uctypes.UIChat, error) {
 	return gemini.ConvertAIChatToUIChat(aiChat)
+}
+
+type claudecodeBackend struct{}
+
+func (b *claudecodeBackend) RunChatStep(
+	ctx context.Context,
+	sseHandler *sse.SSEHandlerCh,
+	chatOpts uctypes.WaveChatOpts,
+	cont *uctypes.WaveContinueResponse,
+) (*uctypes.WaveStopReason, []uctypes.GenAIMessage, *uctypes.RateLimitInfo, error) {
+	return claudecode.RunClaudeCodeChatStep(ctx, sseHandler, chatOpts, cont)
+}
+
+func (b *claudecodeBackend) UpdateToolUseData(chatId string, toolCallId string, toolUseData uctypes.UIMessageDataToolUse) error {
+	return claudecode.UpdateToolUseData(chatId, toolCallId, toolUseData)
+}
+
+func (b *claudecodeBackend) RemoveToolUseCall(chatId string, toolCallId string) error {
+	return claudecode.RemoveToolUseCall(chatId, toolCallId)
+}
+
+func (b *claudecodeBackend) ConvertToolResultsToNativeChatMessage(toolResults []uctypes.AIToolResult) ([]uctypes.GenAIMessage, error) {
+	return claudecode.ConvertToolResultsToNativeChatMessage(toolResults)
+}
+
+func (b *claudecodeBackend) ConvertAIMessageToNativeChatMessage(message uctypes.AIMessage) (uctypes.GenAIMessage, error) {
+	return claudecode.ConvertAIMessageToNativeChatMessage(message)
+}
+
+func (b *claudecodeBackend) GetFunctionCallInputByToolCallId(aiChat uctypes.AIChat, toolCallId string) *uctypes.AIFunctionCallInput {
+	return claudecode.GetFunctionCallInputByToolCallId(aiChat, toolCallId)
+}
+
+func (b *claudecodeBackend) ConvertAIChatToUIChat(aiChat uctypes.AIChat) (*uctypes.UIChat, error) {
+	return claudecode.ConvertAIChatToUIChat(aiChat)
 }
