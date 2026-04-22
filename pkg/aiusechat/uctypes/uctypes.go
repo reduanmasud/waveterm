@@ -21,6 +21,7 @@ const (
 	APIType_OpenAIResponses   = "openai-responses"
 	APIType_OpenAIChat        = "openai-chat"
 	APIType_GoogleGemini      = "google-gemini"
+	APIType_ClaudeCode        = "claude-code"
 )
 
 const (
@@ -33,6 +34,7 @@ const (
 	AIProvider_Azure       = "azure"
 	AIProvider_AzureLegacy = "azure-legacy"
 	AIProvider_Custom      = "custom"
+	AIProvider_ClaudeCode  = "claude-code"
 )
 
 type UseChatRequest struct {
