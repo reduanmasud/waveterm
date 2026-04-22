@@ -299,6 +299,10 @@ export class TermViewModel implements ViewModel {
             if (agentButton) {
                 rtn.push(agentButton);
             }
+            const claudeCodeButton = this.getClaudeCodeIconButton(get);
+            if (claudeCodeButton) {
+                rtn.push(claudeCodeButton);
+            }
 
             const isAIPanelOpen = get(WorkspaceLayoutModel.getInstance().panelVisibleAtom);
             if (isAIPanelOpen) {
@@ -511,6 +515,34 @@ export class TermViewModel implements ViewModel {
             className: "text-secondary",
             title: "Start AI Agent — type task in AI panel then click",
             click: () => this.startAgent(),
+        };
+    }
+
+    getClaudeCodeIconButton(get: jotai.Getter): IconButtonDecl | null {
+        if (!this.termRef.current?.waveRemoteActiveAtom) return null;
+        const waveRemoteStatus: WaveRemoteStatus = get(this.termRef.current.waveRemoteActiveAtom);
+        if (waveRemoteStatus !== "active") return null;
+
+        const isLaunching = get(this.isLaunchingClaudeAtom);
+        if (isLaunching) {
+            return {
+                elemtype: "iconbutton",
+                icon: "spinner",
+                className: "text-secondary",
+                title: "Preparing Claude Code context…",
+                noAction: true,
+            };
+        }
+
+        const blockData = get(this.blockAtom);
+        const connName: string = blockData?.meta?.connection ?? "";
+        if (!connName) return null;
+        return {
+            elemtype: "iconbutton",
+            icon: "code",
+            className: "text-secondary",
+            title: `Launch Claude Code for ${connName}`,
+            click: () => fireAndForget(() => this.launchClaudeCode()),
         };
     }
 
