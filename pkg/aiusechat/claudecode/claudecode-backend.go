@@ -77,7 +77,7 @@ func RunClaudeCodeChatStep(
 
 	args := []string{"-p", "--output-format", "json"}
 	if sessionId != "" {
-		args = append(args, "--session-id", sessionId)
+		args = append(args, "--resume", sessionId)
 	}
 	args = append(args, "--", userMsg)
 
