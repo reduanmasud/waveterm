@@ -26,7 +26,8 @@
             "openai",
             "azure",
             "azure-legacy",
-            "custom"
+            "custom",
+            "claude-code"
           ]
         },
         "ai:apitype": {
@@ -34,7 +35,8 @@
           "enum": [
             "google-gemini",
             "openai-responses",
-            "openai-chat"
+            "openai-chat",
+            "claude-code"
           ]
         },
         "ai:model": {
