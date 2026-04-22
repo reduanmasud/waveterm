@@ -72,7 +72,7 @@ export class WaveAgentLoop {
         globalStore.set(this.stateAtom, s);
     }
 
-    start(initialTask: string): void {
+    start(initialTask: string, remoteCwd?: string | null): void {
         if (this.state !== "idle" && this.state !== "stopped") return;
         this.iteration = 0;
         this.setState("sending");
@@ -84,9 +84,7 @@ export class WaveAgentLoop {
         });
         this.unsubscribers.push(unsub);
 
-        // Open AI panel if not open
-        const layoutModel = (globalStore as any)._layoutModel;
-        fireAndForget(() => this.runLoop(initialTask));
+        fireAndForget(() => this.runLoop(initialTask, remoteCwd ?? null));
     }
 
     stop(): void {
@@ -101,10 +99,13 @@ export class WaveAgentLoop {
         this.stop();
     }
 
-    private async runLoop(initialTask: string): Promise<void> {
+    private async runLoop(initialTask: string, remoteCwd: string | null): Promise<void> {
         try {
             // Send system prompt then initial task as separate messages for cleaner context
             await this.sendToAI(SystemPrompt, false);
+            if (remoteCwd) {
+                await this.sendToAI(`Remote server current working directory: ${remoteCwd}`, false);
+            }
             await this.sendToAI(InitialContextPrompt(initialTask), true);
 
             while (this.state !== "stopped" && this.iteration < MaxIterations) {

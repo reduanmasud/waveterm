@@ -562,9 +562,18 @@ export class TermViewModel implements ViewModel {
                 (inputElem as any).clearValue?.();
             }
         }
+        // If wave-remote is active, pass the remote cwd for context injection
+        let remoteCwd: string | null = null;
+        if (this.termRef.current?.waveRemoteActiveAtom) {
+            const waveRemoteStatus = globalStore.get(this.termRef.current.waveRemoteActiveAtom);
+            if (waveRemoteStatus === "active") {
+                const blockData = globalStore.get(this.blockAtom);
+                remoteCwd = blockData?.meta?.["cmd:cwd"] ?? null;
+            }
+        }
         // Ensure AI panel is open
         WorkspaceLayoutModel.getInstance().setAIPanelVisible(true);
-        this.agentLoop.start(task);
+        this.agentLoop.start(task, remoteCwd);
     }
 
     async launchClaudeCode(): Promise<void> {
@@ -640,7 +649,7 @@ export class TermViewModel implements ViewModel {
                 fireAndForget(() =>
                     RpcApi.ControllerInputCommand(TabRpcClient, {
                         blockid: newBlockId,
-                        inputdata64: stringToBase64("claude\n"),
+                        inputdata64: stringToBase64(`claude --append-system-prompt-file "${claudeMdPath}"\n`),
                     })
                 );
             }, 800);
