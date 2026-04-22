@@ -43,7 +43,7 @@ type claudeCodeResult struct {
 // extractSessionId returns the session_id from the most recent assistant message, or "".
 func extractSessionId(msgs []uctypes.GenAIMessage) string {
 	for i := len(msgs) - 1; i >= 0; i-- {
-		if msg, ok := msgs[i].(*ClaudeCodeMessage); ok && msg.Role == "assistant" && msg.SessionId != "" {
+		if msg, ok := msgs[i].(*ClaudeCodeMessage); ok && msg.Role == "assistant" {
 			return msg.SessionId
 		}
 	}
@@ -83,10 +83,9 @@ func RunClaudeCodeChatStep(
 	if sessionId != "" {
 		args = append(args, "--session-id", sessionId)
 	}
-	args = append(args, userMsg)
+	args = append(args, "--", userMsg)
 
-	claudePath := "claude"
-	cmd := exec.CommandContext(ctx, claudePath, args...)
+	cmd := exec.CommandContext(ctx, "claude", args...)
 	out, err := cmd.Output()
 	if err != nil {
 		var exitErr *exec.ExitError
@@ -112,12 +111,18 @@ func RunClaudeCodeChatStep(
 		return nil, nil, nil, fmt.Errorf("claude returned error: %s", result.Result)
 	}
 
+	if err := sseHandler.SetupSSE(); err != nil {
+		return nil, nil, nil, fmt.Errorf("failed to setup SSE: %w", err)
+	}
+
 	messageId := uuid.New().String()
 	textId := uuid.New().String()
 	sseHandler.AiMsgStart(messageId)
+	sseHandler.AiMsgStartStep()
 	sseHandler.AiMsgTextStart(textId)
 	sseHandler.AiMsgTextDelta(textId, result.Result)
 	sseHandler.AiMsgTextEnd(textId)
+	sseHandler.AiMsgFinishStep()
 	sseHandler.AiMsgFinish("end_turn", nil)
 
 	retMsg := &ClaudeCodeMessage{

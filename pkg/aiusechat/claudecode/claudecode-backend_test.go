@@ -137,3 +137,17 @@ func TestExtractLatestUserMessage(t *testing.T) {
 		t.Fatalf("expected %q, got %q", "Second", content)
 	}
 }
+
+func TestExtractSessionIdAssistantWithNoSession(t *testing.T) {
+	msgs := []uctypes.GenAIMessage{
+		&ClaudeCodeMessage{MessageId: "m1", Role: "user", Content: "Hi"},
+		&ClaudeCodeMessage{MessageId: "m2", Role: "assistant", Content: "Hello!", SessionId: "sess-old"},
+		&ClaudeCodeMessage{MessageId: "m3", Role: "user", Content: "Follow-up"},
+		&ClaudeCodeMessage{MessageId: "m4", Role: "assistant", Content: "Sure!", SessionId: ""},
+	}
+
+	sid := extractSessionId(msgs)
+	if sid != "" {
+		t.Fatalf("expected empty session id when most recent assistant has none, got %q", sid)
+	}
+}
