@@ -37,3 +37,19 @@ func TestApplyProviderDefaultsKeepsProxyURL(t *testing.T) {
 		t.Fatalf("expected proxy URL to be preserved, got %q", config.ProxyURL)
 	}
 }
+
+func TestApplyProviderDefaultsClaudeCode(t *testing.T) {
+	config := wconfig.AIModeConfigType{
+		Provider: uctypes.AIProvider_ClaudeCode,
+	}
+	applyProviderDefaults(&config)
+	if config.APIType != uctypes.APIType_ClaudeCode {
+		t.Fatalf("expected API type %q, got %q", uctypes.APIType_ClaudeCode, config.APIType)
+	}
+	if config.Endpoint != "" {
+		t.Fatalf("expected empty endpoint, got %q", config.Endpoint)
+	}
+	if config.APITokenSecretName != "" {
+		t.Fatalf("expected empty API token secret name, got %q", config.APITokenSecretName)
+	}
+}

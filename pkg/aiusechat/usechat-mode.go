@@ -173,6 +173,11 @@ func applyProviderDefaults(config *wconfig.AIModeConfigType) {
 			config.Capabilities = []string{uctypes.AICapabilityTools, uctypes.AICapabilityImages, uctypes.AICapabilityPdfs}
 		}
 	}
+	if config.Provider == uctypes.AIProvider_ClaudeCode {
+		if config.APIType == "" {
+			config.APIType = uctypes.APIType_ClaudeCode
+		}
+	}
 	if config.APIType == "" {
 		config.APIType = uctypes.APIType_OpenAIChat
 	}
