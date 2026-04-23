@@ -30,6 +30,8 @@
     "window:confirmclose": true,
     "window:savelastwindow": true,
     "telemetry:enabled": true,
+    "term:fontfamily": "Fira Code",
+    "term:fontsize": 14,
     "term:bellsound": false,
     "term:bellindicator": true,
     "term:osc52": "always",
